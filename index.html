@@ -1,0 +1,116 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RescueBoost — overlooked pets first</title>
+<meta name="description" content="RescueBoost flags pets likely to wait longest and builds a ready-to-share fundraising campaign. Demo donations are simulated.">
+<style>
+:root{--ink:#222;--mut:#666;--brand:#e85d04;--bg:#fff8f0;--card:#fff;--soft:#ffe8d6;--ok:#137547}
+*{box-sizing:border-box}body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:var(--bg);color:var(--ink);line-height:1.45}
+main{max-width:920px;margin:auto;padding:20px}h1{margin:.2em 0}.sub{color:var(--mut)}
+.card{background:var(--card);border-radius:16px;padding:18px;margin:14px 0;box-shadow:0 2px 12px #0001}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:640px){.grid{grid-template-columns:1fr}}
+label{display:block;margin:8px 0;font-weight:600}input,select,textarea{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit;margin-top:4px}
+input:focus,select:focus,textarea:focus,button:focus-visible{outline:3px solid #ffb703;outline-offset:2px}
+button{background:var(--brand);color:#fff;border:0;padding:12px 20px;border-radius:10px;font-size:16px;cursor:pointer;font-weight:700}
+button.secondary{background:#fff;color:var(--brand);border:2px solid var(--brand)}
+.risk{font-size:32px;font-weight:800}.tier{display:inline-block;background:var(--soft);border-radius:10px;padding:10px 14px;margin:4px;text-align:center}
+small,.mut{color:var(--mut)}.bar{height:12px;background:#eee;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ok)}
+.badge{display:inline-block;padding:2px 9px;border-radius:99px;background:var(--soft);font-size:13px;font-weight:700}
+.feed p{border-top:1px solid #f0e6da;padding:10px 0;margin:0}.err{color:#b00020;font-weight:700}
+dialog{border:0;border-radius:16px;padding:22px;max-width:420px;width:92%}dialog::backdrop{background:#0008}
+</style></head><body><main>
+<h1>🐾 RescueBoost</h1>
+<p class="sub">Overlooked pets first. A rescuer enters a pet; our model estimates long-stay risk
+(probability of still waiting after 30 days, trained on the PetFinder starter-data schema);
+the site builds a ready-to-share campaign and ranks the donor feed by risk — not by cutest photo.</p>
+<p><span class="badge">Demo</span> <b>Donations are simulated — no real money moves.</b>
+<span id="modelnote" class="mut"></span></p>
+
+<section class="card" aria-labelledby="h1"><h2 id="h1">1. Rescuer: add a pet</h2>
+<form id="f">
+<div class="grid">
+<label>Name <input id="name" value="Milo" maxlength="40" required></label>
+<label>Type <select id="type"><option value="2">Cat</option><option value="1">Dog</option></select></label>
+<label>Age (months) <input id="age" type="number" min="0" max="300" value="48" required></label>
+<label>Photos you can upload <input id="photo" type="number" min="0" max="30" value="1" required></label>
+<label>Money needed (RM) <input id="goal" type="number" min="10" max="100000" value="600" required></label>
+<label>Adoption fee (RM, 0 if none) <input id="fee" type="number" min="0" max="10000" value="0"></label>
+</div>
+<label>Health need / story <textarea id="story" rows="3" maxlength="600">Senior, gentle, needs dental care and a quiet home.</textarea></label>
+<label><input type="checkbox" id="vacc" style="width:auto"> Vaccinated</label>
+<label><input type="checkbox" id="ster" style="width:auto"> Sterilised</label>
+<label><input type="checkbox" id="health" checked style="width:auto"> Has health issue</label>
+<p id="err" class="err" role="alert"></p>
+<button type="submit">Build campaign</button>
+</form></section>
+
+<section class="card" id="out" hidden aria-live="polite"></section>
+
+<section class="card" aria-labelledby="h2"><h2 id="h2">2. Donors: most at risk first</h2>
+<div id="feed" class="feed"></div>
+<small>Feed order = model long-stay risk. Simulated checkout only; in production, donations would
+route to the verified rescuer/shelter account with receipts (see writeup).</small></section>
+
+<section class="card"><h2>How it works</h2>
+<ol><li>Rescuer enters basic facts — no writing skill needed.</li>
+<li>Model scores long-stay risk and explains the top factors.</li>
+<li>Site drafts the campaign, donation tiers and a share message.</li>
+<li>Donors see highest-risk pets first; progress is shown on each campaign.</li></ol>
+<small>Cost: static site + in-browser inference, so serving cost per 1,000 users is near zero.</small>
+</section>
+
+<dialog id="dlg"><h3 id="dlgtitle">Simulated donation</h3>
+<p id="dlgbody"></p>
+<button onclick="dlg.close()">Done — no real charge</button></dialog>
+
+<script>
+const $=id=>document.getElementById(id), esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let W=null, pets=[
+ {name:"Old Bruno (demo)",risk:.76,goal:900,raised:180,story:"Senior dog, slow to be noticed."},
+ {name:"Milo (demo)",risk:.66,goal:600,raised:90,story:"Senior cat, needs dental care."},
+ {name:"Pip (demo kitten)",risk:.41,goal:200,raised:150,story:"Young, vaccinated, many photos."}];
+fetch('weights.json').then(r=>r.json()).then(d=>{W=d;
+ $('modelnote').textContent=d.metrics&&d.metrics.synthetic
+  ?'Model weights are synthetic demo weights until retrained on the real Kaggle train.csv (see notebook).'
+  :'Model trained on real starter data (n=14,993, test AUC 0.6424, synthetic: false); see notebook for validation.';
+ render();}).catch(()=>{$('err').textContent='Could not load model weights.';});
+function contributions(x){return W.features.map(f=>({f,v:W.weights[f]*((x[f]??W.mean[f])-W.mean[f])/W.std[f]}))}
+function risk(x){const z=W.bias+contributions(x).reduce((s,c)=>s+c.v,0);return 1/(1+Math.exp(-z))}
+const LABEL={age_months_log:'older age',photo_amt:'photo count',health_issue:'health issue',
+vaccinated:'vaccination status',sterilized:'sterilisation status',desc_len_log:'story length',
+fee_log:'adoption fee',is_cat:'species',has_name:'having a name'};
+function build(ev){ev.preventDefault();if(!W)return;
+ const age=+$('age').value,goal=+$('goal').value,photo=+$('photo').value;
+ if(!(age>=0&&goal>=10&&photo>=0)){$('err').textContent='Check age, photos and money needed.';return}
+ $('err').textContent='';
+ const name=$('name').value.trim()||'This pet', story=$('story').value.trim();
+ const x={is_cat:$('type').value==2?1:0,age_months_log:Math.log1p(age),fee_log:Math.log1p(+$('fee').value||0),
+  photo_amt:photo,desc_len_log:Math.log1p(story.length),vaccinated:$('vacc').checked?1:0,
+  sterilized:$('ster').checked?1:0,health_issue:$('health').checked?1:0,has_name:name?1:0};
+ const r=risk(x);
+ const why=contributions(x).filter(c=>LABEL[c.f]).sort((a,b)=>Math.abs(b.v)-Math.abs(a.v)).slice(0,3)
+  .map(c=>`${LABEL[c.f]} (${c.v>0?'raises':'lowers'} risk)`).join(', ');
+ const boost=r>=.6?'High long-stay risk — placed at the top of the donor feed with a suggested 14-day push.'
+  :r>=.5?'Medium risk — featured in the weekly overlooked-pets digest.':'Lower risk — standard listing.';
+ const tips=[];if(photo<3)tips.push('add at least 3 clear photos');if(story.length<120)tips.push('add 2–3 sentences about temperament');
+ if(!$('vacc').checked)tips.push('state vaccination plan');
+ const share=`${name} needs RM${goal} for care and is at risk of being overlooked. Please help or share: [campaign link]`;
+ $('out').hidden=false;
+ $('out').innerHTML=`<h2>${esc(name)}'s campaign</h2>
+ <p class="risk">${Math.round(r*100)}% long-stay risk</p>
+ <p>${esc(story)}</p><p>${boost}</p><p class="mut">Top factors: ${esc(why)}.</p>
+ ${tips.length?`<p><b>Improve this listing:</b> ${esc(tips.join('; '))}.</p>`:''}
+ <span class="tier">RM${Math.round(goal*.1)}<br>food for a week</span>
+ <span class="tier">RM${Math.round(goal*.35)}<br>vet visit</span>
+ <span class="tier">RM${goal}<br>full month of care</span>
+ <p><button onclick="donate('${esc(name).replace(/'/g,'')}')">Donate (simulated)</button>
+ <button class="secondary" onclick="navigator.clipboard&&navigator.clipboard.writeText(${JSON.stringify(share)});this.textContent='Share text copied'">Copy share text</button></p>
+ <small>Share text: ${esc(share)}</small>`;
+ pets.unshift({name,risk:r,goal,raised:0,story});render();
+ $('out').scrollIntoView({behavior:'smooth',block:'start'});}
+function donate(name){$('dlgbody').textContent=`Thank you! This is a simulated donation to ${name}. No real charge was made. In production this step would use a payment provider and pay the verified rescuer/shelter.`;$('dlg').showModal();}
+function render(){$('feed').innerHTML=[...pets].sort((a,b)=>b.risk-a.risk).map(p=>{
+ const pct=Math.min(100,Math.round(100*(p.raised||0)/p.goal));
+ return `<p><b>${esc(p.name)}</b> — ${Math.round(p.risk*100)}% risk · RM${p.raised||0} of RM${p.goal} (${pct}%)<br>
+ <span class="mut">${esc(p.story||'')}</span></p><div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>`}).join('')}
+$('f').addEventListener('submit',build);render();
+</script></main></body></html>
